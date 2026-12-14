@@ -21,11 +21,21 @@ COPY src/explain/__init__.py src/explain/cam.py src/explain/
 COPY models/emotionvision.onnx models/model_config.json models/
 COPY models/face_detector/yunet.onnx models/face_detector/
 
+# Traceability, exposed by /model/info and the emotionvision_model_info metric
+ARG GIT_SHA=unknown
+ARG MODEL_VERSION=unknown
+ENV GIT_SHA=$GIT_SHA \
+    MODEL_VERSION=$MODEL_VERSION \
+    LOG_FORMAT=json \
+    LOG_LEVEL=INFO
+
 RUN useradd --create-home appuser
 USER appuser
 
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"
 
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Single worker: Prometheus metrics live in process memory (see api/metrics.py).
+# --no-access-log: the app writes its own structured access log (with request IDs).
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]

@@ -1,8 +1,11 @@
-# Minimal dependencies for the API image (no torch)
-fastapi
-uvicorn[standard]
-python-multipart
-pydantic
-numpy
-opencv-python-headless
-onnxruntime
+# Minimal dependencies for the API image (no torch).
+# Pinned for reproducible builds; resolved for the image's Python 3.11 / linux x86_64
+# (numpy 2.5+ dropped Python 3.11, so numpy stays on 2.4.x).
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.34
+pydantic==2.14.4
+numpy==2.4.6
+opencv-python-headless==5.1.0.95
+onnxruntime==1.32.0
+prometheus-client==0.26.0

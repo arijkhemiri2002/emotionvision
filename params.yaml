@@ -10,7 +10,7 @@ data:
 train:
   model: efficientnet_b0      # baseline_cnn | efficientnet_b0 | resnet50 | convnext_tiny
   pretrained: true
-  input_size: 112
+  input_size: 224             # champion (efficientnet_b0_224) was trained at 224 px - see models/model_config.json
   batch_size: 128
   epochs: 30
   lr: 0.001                   # head learning rate
