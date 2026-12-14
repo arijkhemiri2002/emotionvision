@@ -33,3 +33,7 @@ Thumbs.db
 # Face detector (small, versioned with Git) - must stay after the *.onnx rule
 !/models/face_detector/
 !/models/face_detector/yunet.onnx
+
+# Prefect candidate runs, local MLflow store (MLflow 3 default)
+runs/
+mlflow.db

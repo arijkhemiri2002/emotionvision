@@ -14,3 +14,5 @@ models/*.pt
 models/emotionvision_int8.onnx
 models/_tmp
 *.zip
+runs
+mlflow.db

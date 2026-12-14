@@ -15,6 +15,8 @@ python-multipart
 pydantic
 prometheus-client
 httpx
+prefect>=3.9,<4
+mlflow>=2.16,<3
 pytest
 pytest-cov
 ruff

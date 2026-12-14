@@ -4,6 +4,12 @@ Examples:
     python -m src.training.train --model baseline_cnn --no-pretrained
     python -m src.training.train --model efficientnet_b0
     python -m src.training.train --model resnet50 --register
+    python -m src.training.train --output-dir runs/candidate   # orchestrated runs (Prefect)
+
+By default, outputs go to models/ and reports/ (historical behaviour). With --output-dir,
+every local output (checkpoint, model_config.json, figure, report) goes to that folder
+instead, so a candidate run never touches the deployed champion files, and a
+run_summary.json (MLflow run id + test metrics) is written there for the orchestrator.
 
 MLflow: set MLFLOW_TRACKING_URI / MLFLOW_TRACKING_USERNAME / MLFLOW_TRACKING_PASSWORD
 (DagsHub) before running; otherwise runs are stored locally in ./mlruns.
@@ -58,6 +64,8 @@ def parse_args(defaults: dict) -> argparse.Namespace:
     p.add_argument("--max-batches", type=int, default=0, help="debug: limit batches per epoch")
     p.add_argument("--register", action="store_true", help="register the model in the MLflow registry")
     p.add_argument("--run-name", default=None)
+    p.add_argument("--output-dir", default=None,
+                   help="write all local outputs here instead of models/ and reports/ (+ run_summary.json)")
     return p.parse_args()
 
 
@@ -125,14 +133,16 @@ def main() -> None:
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(freeze_epochs, 1))
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
 
-    out_dir = Path("models")
-    out_dir.mkdir(exist_ok=True)
-    fig_dir = Path("reports/figures")
-    fig_dir.mkdir(parents=True, exist_ok=True)
+    if args.output_dir:  # isolated candidate run: never writes to models/ or reports/
+        out_dir = fig_dir = rep_dir = Path(args.output_dir)
+    else:
+        out_dir, fig_dir, rep_dir = Path("models"), Path("reports/figures"), Path("reports")
+    for d in (out_dir, fig_dir, rep_dir):
+        d.mkdir(parents=True, exist_ok=True)
     best_path = out_dir / f"{args.model}_best.pt"
 
     mlflow.set_experiment("emotionvision")
-    with mlflow.start_run(run_name=args.run_name or args.model):
+    with mlflow.start_run(run_name=args.run_name or args.model) as run:
         mlflow.log_params({**vars(args), "n_params": n_params, "device": device.type,
                            "classes": ",".join(classes), "train_size": len(dsets["train"])})
         if weights is not None:
@@ -181,7 +191,7 @@ def main() -> None:
 
         cm_path = fig_dir / f"confusion_matrix_{args.model}.png"
         plot_confusion_matrix(y_true, y_pred, classes, str(cm_path), f"{args.model} - test set")
-        rep_path = Path("reports") / f"classification_report_{args.model}.txt"
+        rep_path = rep_dir / f"classification_report_{args.model}.txt"
         rep_path.write_text(rep)
 
         # Config needed later by ONNX export / API / Streamlit
@@ -206,6 +216,11 @@ def main() -> None:
             **name_kw,
         )
         print(f"[done] test_acc={tm['accuracy']:.4f} test_macro_f1={tm['macro_f1']:.4f}")
+        print(f"[mlflow] run_id={run.info.run_id}")
+        if args.output_dir:
+            summary = {"run_id": run.info.run_id, "run_name": run.info.run_name, "model": args.model,
+                       "best_val_macro_f1": best_f1, **{f"test_{k}": v for k, v in tm.items()}}
+            (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2))
         if os.getenv("MLFLOW_TRACKING_URI"):
             print(f"[mlflow] run logged to {os.getenv('MLFLOW_TRACKING_URI')}")
 
