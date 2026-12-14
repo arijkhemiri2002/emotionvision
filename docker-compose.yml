@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: docker/api.Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        MODEL_VERSION: ${MODEL_VERSION:-unknown}
     image: emotionvision-api:latest
     container_name: emotionvision-api
     ports:
@@ -10,6 +13,8 @@ services:
     environment:
       UNCERTAINTY_THRESHOLD: "0.40"
       MAX_UPLOAD_MB: "8"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
     restart: unless-stopped
 
   frontend:

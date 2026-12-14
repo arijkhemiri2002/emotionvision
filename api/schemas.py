@@ -39,8 +39,22 @@ class ModelInfo(BaseModel):
     onnx_path: str
     uncertainty_threshold: float
     providers: list[str]
+    # Traceability (additive fields: existing clients are unaffected)
+    model_version: str = Field("unknown", description="MODEL_VERSION env, e.g. the MLflow registry version")
+    model_md5: str = Field("", description="md5 of the ONNX file (same hash as dvc.lock, stage `export`)")
+    git_sha: str = Field("unknown", description="Git commit the image was built from (GIT_SHA)")
 
 
 class Health(BaseModel):
     status: str
     model_loaded: bool
+
+
+class Liveness(BaseModel):
+    status: str = Field(..., examples=["alive"])
+
+
+class Readiness(BaseModel):
+    status: str = Field(..., examples=["ready"], description="ready | not_ready")
+    model_loaded: bool
+    warmup_ok: bool

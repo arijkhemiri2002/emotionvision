@@ -80,6 +80,8 @@ jobs:
           ls -lh models/
 
       - name: Build images
+        env:
+          GIT_SHA: ${{ github.sha }}
         run: docker compose build
 
       - name: Smoke test (API + frontend)
@@ -92,8 +94,13 @@ jobs:
             sleep 3
           done
           curl -fs http://localhost:8000/model/info
+          curl -fs http://localhost:8000/health/live
+          curl -fs http://localhost:8000/health/ready
           curl -fs -X POST http://localhost:8000/predict -F "file=@reports/figures/class_distribution.png;type=image/png" | head -c 300
           echo
+          # The prediction above must show up in the Prometheus metrics
+          curl -fs http://localhost:8000/metrics | grep -E '^emotionvision_(model_ready 1|predictions_total|http_requests_total)'
+          curl -fs http://localhost:8000/metrics | grep -q '^emotionvision_model_ready 1.0'
       - name: Logs on failure
         if: failure()
         run: docker compose logs

@@ -27,6 +27,7 @@ fastapi
 uvicorn[standard]
 python-multipart
 pydantic
+prometheus-client
 
 # Frontend
 streamlit>=1.50

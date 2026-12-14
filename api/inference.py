@@ -6,14 +6,17 @@ Kept free of torch so the API Docker image stays small (numpy + opencv + onnxrun
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
+from api.metrics import INFERENCE_STAGE_LATENCY
 from src.explain.cam import cam_for_class, overlay
 
 FER_SIZE = 48          # resolution of the training images
@@ -31,9 +34,17 @@ class EmotionEngine:
         self.std = np.array(cfg["std"], dtype=np.float32).reshape(3, 1, 1)
         self.onnx_path = onnx_path
         self.uncertainty_threshold = uncertainty_threshold
+        self.model_md5 = file_md5(onnx_path)   # same hash as the `export` stage output in dvc.lock
 
         self.session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
         self.detector = cv2.FaceDetectorYN.create(detector_path, "", (320, 320), min_face_score, 0.3, 50)
+
+    def warmup(self) -> None:
+        """One inference on a blank input: checks the graph runs and pays the first-call cost at startup."""
+        x = np.zeros((1, 3, self.input_size, self.input_size), dtype=np.float32)
+        logits, cams = self.session.run(["logits", "cams"], {"input": x})
+        if logits.shape != (1, len(self.classes)) or cams.shape[:2] != (1, len(self.classes)):
+            raise RuntimeError(f"Unexpected model outputs: logits {logits.shape}, cams {cams.shape}")
 
     # ------------------------------------------------------------------ faces
     def detect_faces(self, img_bgr: np.ndarray) -> list[tuple[int, int, int, int, float]]:
@@ -68,23 +79,28 @@ class EmotionEngine:
 
     # --------------------------------------------------------------- predict
     def predict(self, image_bytes: bytes, explain: bool = False, max_faces: int = 5) -> dict:
-        img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+        with _stage("decode"):
+            img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise ValueError("Could not decode image")
         h, w = img.shape[:2]
         t0 = time.perf_counter()
 
-        boxes = self.detect_faces(img)[:max_faces]
+        with _stage("detect"):
+            boxes = self.detect_faces(img)[:max_faces]
         face_detected = bool(boxes)
         if not face_detected:                       # fall back to the whole image
             side = min(h, w)
             boxes = [((w - side) // 2, (h - side) // 2, side, side, 0.0)]
 
-        crops = [img[y:y + bh, x:x + bw] for x, y, bw, bh, _ in boxes]
-        prepped = [self.preprocess(c) for c in crops]
-        batch = np.concatenate([p[0] for p in prepped], axis=0)
-        logits, cams = self.session.run(["logits", "cams"], {"input": batch})
+        with _stage("preprocess"):
+            crops = [img[y:y + bh, x:x + bw] for x, y, bw, bh, _ in boxes]
+            prepped = [self.preprocess(c) for c in crops]
+            batch = np.concatenate([p[0] for p in prepped], axis=0)
+        with _stage("model"):
+            logits, cams = self.session.run(["logits", "cams"], {"input": batch})
         probs = _softmax(logits)
+        t_explain = 0.0
 
         faces = []
         for i, (x, y, bw, bh, score) in enumerate(boxes):
@@ -99,10 +115,14 @@ class EmotionEngine:
                 "heatmap_png_base64": None,
             }
             if explain:
+                t = time.perf_counter()
                 face_rgb = prepped[i][1]
                 heat = cam_for_class(cams[i], k, face_rgb.shape[:2], mode="contrastive")
                 face["heatmap_png_base64"] = _png_b64(overlay(face_rgb, heat))
+                t_explain += time.perf_counter() - t
             faces.append(face)
+        if explain:
+            INFERENCE_STAGE_LATENCY.labels("explain").observe(t_explain)
 
         return {
             "faces": faces,
@@ -112,6 +132,24 @@ class EmotionEngine:
             "image_height": h,
             "inference_ms": round((time.perf_counter() - t0) * 1000, 2),
         }
+
+
+@contextmanager
+def _stage(name: str):
+    """Time one inference stage into the Prometheus histogram (thread-safe)."""
+    t = time.perf_counter()
+    try:
+        yield
+    finally:
+        INFERENCE_STAGE_LATENCY.labels(name).observe(time.perf_counter() - t)
+
+
+def file_md5(path: str | Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            h.update(block)
+    return h.hexdigest()
 
 
 def _softmax(z: np.ndarray) -> np.ndarray:
