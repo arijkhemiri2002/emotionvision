@@ -24,3 +24,18 @@ train:
 
 export:
   onnx_opset: 17
+
+# Prefect orchestration (src/orchestration/flow.py). Not read by any DVC stage.
+pipeline:
+  experiment: emotionvision
+  registered_model: emotionvision
+  pull_data: false            # `dvc pull` the raw data before preparing it
+  train: false                # never trains unless explicitly requested (flow parameter --train)
+  train_overrides: {}         # extra src.training.train CLI args, e.g. {epochs: 2, max_batches: 5}
+  runs_dir: runs/prefect      # local outputs of candidate runs (git/docker-ignored)
+  promote: false              # false = dry run: decide and log, but do not touch the registry
+  promotion:                  # a candidate becomes champion only if ALL criteria pass
+    min_test_macro_f1: 0.70
+    min_test_accuracy: 0.80
+    min_val_macro_f1_gain: 0.005    # vs champion, on validation (selection metric, not test)
+    max_test_macro_f1_drop: 0.01    # vs champion, on test (guard against regressions)
