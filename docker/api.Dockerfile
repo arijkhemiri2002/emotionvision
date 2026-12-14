@@ -20,6 +20,8 @@ COPY src/explain/__init__.py src/explain/cam.py src/explain/
 # Model artifacts (ONNX from `dvc repro`, face detector versioned with Git)
 COPY models/emotionvision.onnx models/model_config.json models/
 COPY models/face_detector/yunet.onnx models/face_detector/
+# Baseline class distribution for the prediction-drift monitoring (DVC `prepare` metrics)
+COPY reports/data_stats.json reports/
 
 # Traceability, exposed by /model/info and the emotionvision_model_info metric
 ARG GIT_SHA=unknown

@@ -1,0 +1,4 @@
+# Grafana-managed alerting: intentionally empty.
+# EmotionVision alerts are Prometheus rules (monitoring/prometheus/rules/alerts.yml),
+# evaluated by Prometheus and shown on the Grafana dashboards (ALERTS metric).
+apiVersion: 1

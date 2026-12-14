@@ -16,6 +16,9 @@ multiprocess mode (PROMETHEUS_MULTIPROC_DIR) to aggregate the per-process values
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from prometheus_client import Counter, Gauge, Histogram, Info
 
 NS = "emotionvision"
@@ -75,9 +78,46 @@ FACE_DETECTION_SCORE = Histogram(
     buckets=(0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99, 1.0),
 )
 
+# Baseline of the prediction-distribution monitoring: class shares of the LABELLED dataset
+# (reports/data_stats.json, DVC `prepare` output). Comparing live predictions with it detects a
+# change in the model OUTPUTS; it does not by itself prove input data drift (see monitoring/README.md).
+REFERENCE_CLASS_RATIO = Gauge(
+    "reference_class_ratio", "Class share of the labelled dataset per split (reports/data_stats.json).",
+    ["split", "label"], namespace=NS,
+)
+
 # ------------------------------------------------------------------ model state
 MODEL_INFO = Info("model", "Served model (constant 1, details in the labels).", namespace=NS)
 MODEL_READY = Gauge("model_ready", "1 when the model is loaded and the warm-up inference succeeded.", namespace=NS)
+
+
+def init_label_series(classes: list[str]) -> None:
+    """Create every (endpoint, label) series at 0, so a class that is never predicted still
+    appears in the distribution (otherwise PromQL would silently drop it from the drift score)."""
+    for endpoint in ("predict", "explain"):
+        for label in classes:
+            PREDICTIONS.labels(endpoint, label)
+            UNCERTAIN_PREDICTIONS.labels(endpoint, label)
+        for detected in ("true", "false"):
+            INFERENCE_REQUESTS.labels(endpoint, detected)
+        for reason in ERROR_REASONS:
+            INFERENCE_ERRORS.labels(endpoint, reason)
+    for label in classes:
+        PREDICTION_CONFIDENCE.labels(label)
+
+
+def load_reference_distribution(path: str | Path, classes: list[str]) -> dict[str, dict[str, float]]:
+    """Expose the per-split class shares of data_stats.json; returns them (split -> label -> share)."""
+    per_class = json.loads(Path(path).read_text())["per_class"]
+    shares: dict[str, dict[str, float]] = {}
+    for split, counts in per_class.items():
+        total = sum(counts.get(c, 0) for c in classes)
+        if total <= 0:
+            continue
+        shares[split] = {c: counts.get(c, 0) / total for c in classes}
+        for c, share in shares[split].items():
+            REFERENCE_CLASS_RATIO.labels(split, c).set(share)
+    return shares
 
 
 def observe_prediction(endpoint: str, result: dict) -> None:

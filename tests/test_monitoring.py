@@ -6,6 +6,7 @@ before/after the request instead of absolute counts.
 
 from __future__ import annotations
 
+import pytest
 from prometheus_client import REGISTRY
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -149,6 +150,56 @@ def test_model_info_and_ready_metrics(client, model_files):
 def test_requests_in_progress_back_to_zero(client, png_bytes):
     post(client, data=png_bytes)
     assert value("emotionvision_http_requests_in_progress", method="POST") == 0
+
+
+def test_reference_distribution_from_data_stats(client):
+    """Baseline of the drift monitoring = class shares of reports/data_stats.json, per split."""
+    import json
+    from pathlib import Path
+
+    stats = json.loads((Path(__file__).resolve().parents[1] / "reports" / "data_stats.json").read_text())
+    for split, counts in stats["per_class"].items():
+        total = sum(counts.values())
+        shares = {c: value("emotionvision_reference_class_ratio", split=split, label=c) for c in CLASSES}
+        assert sum(shares.values()) == pytest.approx(1.0)
+        for c in CLASSES:
+            assert shares[c] == pytest.approx(counts[c] / total)
+
+
+def test_every_class_series_exists_before_any_prediction(client):
+    """Zero-initialised series: a never-predicted class still counts in the distribution."""
+    for c in CLASSES:
+        for endpoint in ("predict", "explain"):
+            assert REGISTRY.get_sample_value("emotionvision_predictions_total",
+                                             {"endpoint": endpoint, "label": c}) is not None
+
+
+def test_missing_baseline_does_not_block_serving(model_files, monkeypatch, tmp_path):
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    import api.main
+
+    for k, v in (("MODEL_PATH", model_files["onnx"]), ("CONFIG_PATH", model_files["config"]),
+                 ("DETECTOR_PATH", model_files["detector"]),
+                 ("REFERENCE_STATS_PATH", str(tmp_path / "missing.json"))):
+        monkeypatch.setenv(k, v)
+    importlib.reload(api.main)
+    with TestClient(api.main.app) as c:
+        assert c.get("/health/ready").status_code == 200
+
+
+def test_load_reference_distribution_ignores_empty_splits(tmp_path):
+    import json
+
+    from api import metrics
+
+    f = tmp_path / "stats.json"
+    f.write_text(json.dumps({"per_class": {"x_split": {c: 0 for c in CLASSES},
+                                           "y_split": {**{c: 0 for c in CLASSES}, "fear": 4, "anger": 4}}}))
+    shares = metrics.load_reference_distribution(f, CLASSES)
+    assert set(shares) == {"y_split"} and shares["y_split"]["fear"] == 0.5
 
 
 def test_observe_prediction_records_detection_scores():

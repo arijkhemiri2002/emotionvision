@@ -1,0 +1,12 @@
+# Loads every dashboard JSON of monitoring/grafana/dashboards (mounted at /etc/grafana/dashboards)
+apiVersion: 1
+providers:
+  - name: emotionvision
+    folder: EmotionVision
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

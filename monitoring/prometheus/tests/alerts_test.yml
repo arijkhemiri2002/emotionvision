@@ -1,0 +1,164 @@
+# promtool unit tests for the recording + alerting rules:
+#   promtool test rules monitoring/prometheus/tests/alerts_test.yml
+# (run in CI with the prom/prometheus image, see .github/workflows/ci.yml)
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------- API down
+  - interval: 1m
+    input_series:
+      - series: 'up{job="emotionvision-api", instance="api:8000"}'
+        values: "1 1 0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: EmotionVisionApiDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: EmotionVisionApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              category: availability
+              job: emotionvision-api
+              instance: "api:8000"
+            exp_annotations:
+              summary: "EmotionVision API is down"
+              description: "Prometheus cannot scrape api:8000 (job emotionvision-api) for more than 1 minute."
+
+  # -------------------------------------- 5xx errors (probe/scrape traffic excluded)
+  - interval: 1m
+    input_series:
+      - series: 'emotionvision_http_requests_total{method="POST", route="/predict", status="200"}'
+        values: "0+50x30"
+      - series: 'emotionvision_http_requests_total{method="POST", route="/predict", status="500"}'
+        values: "0+10x30"
+      # heavy scrape traffic must not dilute the error ratio
+      - series: 'emotionvision_http_requests_total{method="GET", route="/metrics", status="200"}'
+        values: "0+1000x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: EmotionVisionHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              category: errors
+            exp_annotations:
+              summary: "EmotionVision 5xx error rate above 5%"
+              description: "More than 5% of the API requests failed with a server error over the last 5 minutes."
+
+  # ------------------------------------------------------- p95 latency ~2.4 s
+  - interval: 1m
+    input_series:
+      - series: 'emotionvision_http_request_duration_seconds_bucket{method="POST", route="/predict", le="0.5"}'
+        values: "0+0x30"
+      - series: 'emotionvision_http_request_duration_seconds_bucket{method="POST", route="/predict", le="1"}'
+        values: "0+0x30"
+      - series: 'emotionvision_http_request_duration_seconds_bucket{method="POST", route="/predict", le="2.5"}'
+        values: "0+10x30"
+      - series: 'emotionvision_http_request_duration_seconds_bucket{method="POST", route="/predict", le="+Inf"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: EmotionVisionHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: latency
+              route: /predict
+            exp_annotations:
+              summary: "EmotionVision p95 latency above 1 s"
+              description: "p95 latency of /predict has been above 1 s for 10 minutes."
+      - eval_time: 20m
+        alertname: EmotionVisionCriticalLatency
+        exp_alerts: []
+
+  # --------------------------- prediction shift: only "happiness" predicted (TVD = 0.7)
+  - interval: 1m
+    input_series:
+      - series: 'emotionvision_reference_class_ratio{split="test", label="neutral"}'
+        values: "0.4x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="happiness"}'
+        values: "0.3x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="surprise"}'
+        values: "0.1x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="sadness"}'
+        values: "0.1x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="anger"}'
+        values: "0.05x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="disgust"}'
+        values: "0.025x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="fear"}'
+        values: "0.025x150"
+      # another split must be ignored by the baseline
+      - series: 'emotionvision_reference_class_ratio{split="train", label="happiness"}'
+        values: "0.99x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="happiness"}'
+        values: "0+10x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="neutral"}'
+        values: "0+0x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="surprise"}'
+        values: "0+0x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="sadness"}'
+        values: "0+0x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="anger"}'
+        values: "0+0x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="disgust"}'
+        values: "0+0x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="fear"}'
+        values: "0+0x150"
+    promql_expr_test:
+      - expr: round(emotionvision:prediction_tvd:ratio1h, 0.001)
+        eval_time: 120m
+        exp_samples:
+          - labels: "{}"
+            value: 0.7
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: EmotionVisionPredictionDistributionShift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: prediction_shift
+            exp_annotations:
+              summary: "Prediction distribution differs from the baseline"
+              description: "Over the last hour the predicted classes differ from the data_stats.json test-split baseline (total variation distance above 0.25, at least 200 predictions). This is a change in model outputs, NOT confirmed input data drift: check the Model Monitoring dashboard and sample inputs before acting."
+
+  # ------------------------ no shift: predictions follow the baseline proportions
+  - interval: 1m
+    input_series:
+      - series: 'emotionvision_reference_class_ratio{split="test", label="neutral"}'
+        values: "0.4x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="happiness"}'
+        values: "0.3x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="surprise"}'
+        values: "0.1x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="sadness"}'
+        values: "0.1x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="anger"}'
+        values: "0.05x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="disgust"}'
+        values: "0.025x150"
+      - series: 'emotionvision_reference_class_ratio{split="test", label="fear"}'
+        values: "0.025x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="neutral"}'
+        values: "0+8x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="happiness"}'
+        values: "0+6x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="surprise"}'
+        values: "0+2x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="sadness"}'
+        values: "0+2x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="anger"}'
+        values: "0+1x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="disgust"}'
+        values: "0+0.5x150"
+      - series: 'emotionvision_predictions_total{endpoint="predict", label="fear"}'
+        values: "0+0.5x150"
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: EmotionVisionPredictionDistributionShift
+        exp_alerts: []

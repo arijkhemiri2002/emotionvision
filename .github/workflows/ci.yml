@@ -53,11 +53,26 @@ jobs:
             coverage.xml
             test-results.xml
 
+  monitoring-config:
+    name: Monitoring config (promtool + compose)
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool check config + rule unit tests
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.0 test rules /etc/prometheus/tests/alerts_test.yml
+      - name: docker compose config
+        run: docker compose config -q
+
   # ------------------------------------------------------------------ CD
   docker:
     name: Build, smoke-test & push Docker images
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, monitoring-config]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -101,6 +116,20 @@ jobs:
           # The prediction above must show up in the Prometheus metrics
           curl -fs http://localhost:8000/metrics | grep -E '^emotionvision_(model_ready 1|predictions_total|http_requests_total)'
           curl -fs http://localhost:8000/metrics | grep -q '^emotionvision_model_ready 1.0'
+      - name: Smoke test (Prometheus scrapes the API, Grafana dashboards provisioned)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsG http://localhost:9090/api/v1/query --data-urlencode 'query=up{job="emotionvision-api"}' \
+                 | grep -q '"value":\[[0-9.]*,"1"\]'; then
+              echo "Prometheus scrapes the API"; break
+            fi
+            [ "$i" = 30 ] && { echo "API target not up in Prometheus"; exit 1; }
+            sleep 3
+          done
+          curl -fs http://localhost:9090/api/v1/rules | grep -q EmotionVisionApiDown
+          for i in $(seq 1 30); do curl -fs http://localhost:3000/api/health && break; sleep 3; done
+          curl -fs -u admin:admin 'http://localhost:3000/api/search?tag=emotionvision' > dashboards.json
+          grep -q '"uid":"emotionvision-api"' dashboards.json && grep -q '"uid":"emotionvision-model"' dashboards.json
       - name: Logs on failure
         if: failure()
         run: docker compose logs

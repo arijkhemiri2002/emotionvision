@@ -32,6 +32,7 @@ UNCERTAINTY_THRESHOLD = float(os.getenv("UNCERTAINTY_THRESHOLD", "0.40"))
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "8"))
 MODEL_VERSION = os.getenv("MODEL_VERSION", "unknown")
 GIT_SHA = os.getenv("GIT_SHA", "unknown")
+REFERENCE_STATS_PATH = os.getenv("REFERENCE_STATS_PATH", "reports/data_stats.json")
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp", "image/bmp"}
 
 state: dict = {}
@@ -50,6 +51,11 @@ async def lifespan(app: FastAPI):
         state["ready"] = False
         log.exception("model warm-up failed")
     metrics.MODEL_READY.set(1 if state["ready"] else 0)
+    metrics.init_label_series(engine.classes)
+    try:
+        metrics.load_reference_distribution(REFERENCE_STATS_PATH, engine.classes)
+    except (OSError, KeyError, ValueError) as e:  # monitoring baseline only: never blocks serving
+        log.warning("no prediction-distribution baseline", extra={"path": REFERENCE_STATS_PATH, "error": str(e)})
     metrics.MODEL_INFO.info({
         "model": engine.model_name, "version": MODEL_VERSION, "md5": engine.model_md5,
         "input_size": str(engine.input_size), "git_sha": GIT_SHA,

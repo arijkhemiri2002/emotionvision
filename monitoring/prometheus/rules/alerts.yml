@@ -1,0 +1,120 @@
+# Alerts - visible in Prometheus (http://localhost:9090/alerts) and on the Grafana dashboards.
+# Annotations are static (no $value) so promtool unit tests (monitoring/prometheus/tests) stay exact;
+# the current values are on the dashboards.
+groups:
+  - name: emotionvision-availability
+    rules:
+      - alert: EmotionVisionApiDown
+        expr: up{job="emotionvision-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: "EmotionVision API is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (job {{ $labels.job }}) for more than 1 minute."
+
+      - alert: EmotionVisionApiTargetMissing
+        expr: absent(up{job="emotionvision-api"})
+        for: 5m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: "EmotionVision API target missing"
+          description: "No scrape target for job emotionvision-api: check the Prometheus configuration."
+
+      - alert: EmotionVisionModelNotReady
+        expr: emotionvision_model_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: "EmotionVision model not ready"
+          description: "The API on {{ $labels.instance }} is up but its model is not loaded or failed the warm-up inference."
+
+  - name: emotionvision-errors-latency
+    rules:
+      - alert: EmotionVisionHighErrorRate
+        expr: emotionvision:http_5xx_ratio:rate5m > 0.05 and on() emotionvision:http_inference_requests:rate5m > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          category: errors
+        annotations:
+          summary: "EmotionVision 5xx error rate above 5%"
+          description: "More than 5% of the API requests failed with a server error over the last 5 minutes."
+
+      - alert: EmotionVisionHighClientErrorRate
+        expr: emotionvision:http_4xx_ratio:rate5m > 0.25 and on() emotionvision:http_inference_requests:rate5m > 0.01
+        for: 10m
+        labels:
+          severity: warning
+          category: errors
+        annotations:
+          summary: "EmotionVision rejects many uploads"
+          description: "More than 25% of /predict and /explain requests are rejected (4xx): check clients and the inference_errors reasons."
+
+      - alert: EmotionVisionHighLatency
+        expr: emotionvision:http_latency_seconds:p95_5m > 1
+        for: 10m
+        labels:
+          severity: warning
+          category: latency
+        annotations:
+          summary: "EmotionVision p95 latency above 1 s"
+          description: "p95 latency of {{ $labels.route }} has been above 1 s for 10 minutes."
+
+      - alert: EmotionVisionCriticalLatency
+        expr: emotionvision:http_latency_seconds:p95_5m > 2.5
+        for: 5m
+        labels:
+          severity: critical
+          category: latency
+        annotations:
+          summary: "EmotionVision p95 latency above 2.5 s"
+          description: "p95 latency of {{ $labels.route }} has been above 2.5 s for 5 minutes."
+
+      - alert: EmotionVisionSlowModelInference
+        expr: emotionvision:inference_stage_seconds:p95_5m{stage="model"} > 0.25
+        for: 10m
+        labels:
+          severity: warning
+          category: latency
+        annotations:
+          summary: "ONNX model inference is slow"
+          description: "p95 of the ONNX Runtime stage is above 250 ms (CPU benchmark p95: about 42 ms)."
+
+  # Model-output monitoring. These alerts flag a CHANGE IN PREDICTIONS, not confirmed data drift.
+  - name: emotionvision-predictions
+    rules:
+      - alert: EmotionVisionPredictionDistributionShift
+        expr: emotionvision:prediction_tvd:ratio1h > 0.25 and on() emotionvision:prediction_volume:increase1h >= 200
+        for: 30m
+        labels:
+          severity: warning
+          category: prediction_shift
+        annotations:
+          summary: "Prediction distribution differs from the baseline"
+          description: "Over the last hour the predicted classes differ from the data_stats.json test-split baseline (total variation distance above 0.25, at least 200 predictions). This is a change in model outputs, NOT confirmed input data drift: check the Model Monitoring dashboard and sample inputs before acting."
+
+      - alert: EmotionVisionHighUncertainRate
+        expr: emotionvision:uncertain_ratio:ratio1h > 0.4 and on() emotionvision:prediction_volume:increase1h >= 100
+        for: 30m
+        labels:
+          severity: warning
+          category: prediction_shift
+        annotations:
+          summary: "Many low-confidence predictions"
+          description: "More than 40% of the predictions of the last hour are below the uncertainty threshold."
+
+      - alert: EmotionVisionHighNoFaceRate
+        expr: emotionvision:no_face_ratio:ratio1h > 0.5 and on() sum(increase(emotionvision_inference_requests_total[1h])) >= 50
+        for: 30m
+        labels:
+          severity: warning
+          category: input_quality
+        annotations:
+          summary: "Most uploads contain no detectable face"
+          description: "More than half of the inference requests of the last hour had no face detected (whole image classified): input quality or usage changed."
