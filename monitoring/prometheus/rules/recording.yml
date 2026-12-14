@@ -1,0 +1,68 @@
+# Recording rules: pre-computed series used by the alerts and the Grafana dashboards.
+# Naming: level:metric:operation. Probe and scrape routes are excluded from traffic ratios.
+groups:
+  - name: emotionvision-http
+    interval: 30s
+    rules:
+      - record: emotionvision:http_requests:rate5m
+        expr: sum by (route, status) (rate(emotionvision_http_requests_total{route!~"/metrics|/health.*"}[5m]))
+
+      - record: emotionvision:http_inference_requests:rate5m
+        expr: sum(rate(emotionvision_http_requests_total{route=~"/predict|/explain"}[5m]))
+
+      # 5xx share of the application traffic (empty when there is no 5xx at all)
+      - record: emotionvision:http_5xx_ratio:rate5m
+        expr: |
+          sum(rate(emotionvision_http_requests_total{route!~"/metrics|/health.*", status=~"5.."}[5m]))
+            / sum(rate(emotionvision_http_requests_total{route!~"/metrics|/health.*"}[5m]))
+
+      # 4xx share of the inference traffic (bad uploads, unsupported types, ...)
+      - record: emotionvision:http_4xx_ratio:rate5m
+        expr: |
+          sum(rate(emotionvision_http_requests_total{route=~"/predict|/explain", status=~"4.."}[5m]))
+            / sum(rate(emotionvision_http_requests_total{route=~"/predict|/explain"}[5m]))
+
+      - record: emotionvision:http_latency_seconds:p95_5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, route) (rate(emotionvision_http_request_duration_seconds_bucket{route=~"/predict|/explain"}[5m])))
+
+      - record: emotionvision:inference_stage_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le, stage) (rate(emotionvision_inference_stage_duration_seconds_bucket[5m])))
+
+  # Prediction-distribution monitoring (model OUTPUTS vs the labelled-data baseline).
+  # Rules of a group are evaluated in order, so later rules can use earlier results.
+  - name: emotionvision-predictions
+    interval: 1m
+    rules:
+      - record: emotionvision:prediction_volume:increase1h
+        expr: sum(increase(emotionvision_predictions_total[1h]))
+
+      - record: emotionvision:prediction_share:ratio1h
+        expr: |
+          sum by (label) (increase(emotionvision_predictions_total[1h]))
+            / on() group_left() sum(increase(emotionvision_predictions_total[1h]))
+
+      # Baseline: test split of reports/data_stats.json (exposed by the API)
+      - record: emotionvision:reference_share:ratio
+        expr: max by (label) (emotionvision_reference_class_ratio{split="test"})
+
+      # Total variation distance in [0, 1]: 0 = same distribution, 1 = disjoint
+      - record: emotionvision:prediction_tvd:ratio1h
+        expr: |
+          0.5 * sum(abs(emotionvision:prediction_share:ratio1h - on(label) emotionvision:reference_share:ratio))
+
+      # Per-class live/baseline ratio (1 = as expected, 2 = twice as frequent)
+      - record: emotionvision:prediction_share_vs_reference:ratio1h
+        expr: emotionvision:prediction_share:ratio1h / on(label) emotionvision:reference_share:ratio
+
+      - record: emotionvision:uncertain_ratio:ratio1h
+        expr: |
+          sum(increase(emotionvision_uncertain_predictions_total[1h]))
+            / sum(increase(emotionvision_predictions_total[1h]))
+
+      # Input-side signal: share of requests where the detector found no face
+      - record: emotionvision:no_face_ratio:ratio1h
+        expr: |
+          sum(increase(emotionvision_inference_requests_total{face_detected="false"}[1h]))
+            / sum(increase(emotionvision_inference_requests_total[1h]))
