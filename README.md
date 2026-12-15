@@ -98,6 +98,9 @@ docker compose down               # stop (add -v to also delete Prometheus/Grafa
 
 Optional settings (environment variables or a `.env` file next to `docker-compose.yml`):
 `GRAFANA_ADMIN_PASSWORD`, `GIT_SHA`, `MODEL_VERSION`, `LOG_LEVEL`, `LOG_FORMAT` (`json` | `text`).
+`GIT_SHA` and `MODEL_VERSION` are shown by `/model/info` and the Grafana *Served model* panel; CI fills them
+automatically (commit sha, champion version read from the MLflow registry). Locally, for example:
+`GIT_SHA=$(git rev-parse --short HEAD) MODEL_VERSION=2 docker compose up -d --build`.
 
 ### 3b. Or start the API and the frontend locally (without Docker)
 
