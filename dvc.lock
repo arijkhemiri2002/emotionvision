@@ -91,8 +91,8 @@ stages:
       size: 16041489
     - path: src/models/benchmark.py
       hash: md5
-      md5: 6828c637e2b8e4b40b1e1f0bd11b8702
-      size: 9582
+      md5: beb6967406f03127cde8ac4b0e82af19
+      size: 9593
     outs:
     - path: models/emotionvision_int8.onnx
       hash: md5
